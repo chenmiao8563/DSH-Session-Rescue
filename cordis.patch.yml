@@ -1,0 +1,6 @@
+# @author 智能平台部/陈淼
+# @date 2026/12/18 09:55
+# DSH 0.3.0-rc.2 · 单独注册命令，不替换默认压缩后端
+- insert:
+    - id: session-rescue
+      name: '@chenmiao8563/dsh-session-rescue'
