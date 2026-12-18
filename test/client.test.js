@@ -55,12 +55,12 @@ function loadClient(execute){
     assert.ok(found,`missing registration ${key}`)
     return found.component
   }
-  function mountDock(sessionId){
-    const element=registration('conversation.input.docksession-rescue')({sessionId})
+  function mountRescue(sessionId){
+    const element=registration('conversation.session.panel.sectionsession-rescue')({sessionId})
     assert.equal(element.props.key,sessionId)
     return mount(element.type,element.props)
   }
-  return {registrations,mount,mountDock,registration,mod}
+  return {registrations,mount,mountRescue,registration,mod}
 }
 
 function text(node){
@@ -107,42 +107,28 @@ const planText=[
   '确认已核实两条路由窗口且允许向摘要路由发送历史。十分钟内直接输入 /rescue confirm abcdef0123456789',
 ].join('\n')
 
-const confirmLine='/rescue confirm abcdef0123456789'
+const repairedText='已自动修复 ｜ 已提交摘要 #1 ｜ 备份 abcdef0123456789。退出后核对 sealed 状态。继续发言后禁止直接还原。'
 
-function setField(instance,index,value){
-  const field=inputs(instance.view)[index]
-  assert.ok(field,`missing input ${index}`)
-  field.props.onChange({target:{value}})
-}
-
-async function preparePreview(instance,{chat='262144',summary='32768',route,keep='1'}={}){
-  await click(instance.view,'诊断')
-  setField(instance,0,chat)
-  setField(instance,1,summary)
-  if(route!==undefined) setField(instance,2,route)
-  setField(instance,3,keep)
-  await click(instance.view,'生成修复预览')
-}
-
-test('rescue command card binds only its own key and renders plain text',()=>{
+test('hides rescue command cards from the chat flow',()=>{
   const {mount,registration}=loadClient(()=>{throw Error('unused')})
   const view=registration('conversation.chat.commandviewrescue')
-  for(const outcome of [null,{kind:'error',text:'<script>'},{kind:'success',text:'会话急救 · 诊断'}]){
-    const instance=mount(view,{node:{outcome}})
-    const html=JSON.stringify(instance.view)
-    assert.doesNotMatch(html,/dangerouslySetInnerHTML/)
-    if(outcome) assert.ok(html.includes(outcome.text))
+  for(const args of [undefined,'',' ui',' auto']){
+    const instance=mount(view,{node:{args,outcome:{kind:'success',text:'会话急救 · 诊断'}}})
+    assert.equal(instance.view,null)
   }
 })
 
-test('registers rescue commandview and the session dock card',()=>{
-  const {registrations,mountDock}=loadClient(()=>{throw Error('unused')})
+test('registers rescue commandview and the right session panel section',()=>{
+  const {registrations,mountRescue}=loadClient(()=>{throw Error('unused')})
   assert.ok(registrations.has('conversation.chat.commandviewrescue'))
-  const dock=registrations.get('conversation.input.docksession-rescue')
-  assert.ok(dock)
-  assert.equal(dock.target.id,'session-rescue')
-  const instance=mountDock('s1')
-  assert.match(text(instance.view),/会话急救/)
+  assert.equal(registrations.has('conversation.input.docksession-rescue'),false)
+  const section=registrations.get('conversation.session.panel.sectionsession-rescue')
+  assert.ok(section)
+  assert.equal(section.target.id,'session-rescue')
+  assert.equal(section.target.label,'会话急救')
+  assert.equal(section.target.order,20)
+  const instance=mountRescue('s1')
+  assert.match(text(instance.view),/诊断当前会话/)
   assert.ok(findButton(instance.view,'诊断'))
 })
 
@@ -151,27 +137,80 @@ test('declares the Cordis services needed to reach the commands remote',()=>{
   assert.deepEqual([...mod.inject].sort(),['remote','remote.commands','slots'])
 })
 
-test('diagnoses the current session and exposes repair only for capacity failures',async()=>{
+test('diagnoses the current session and exposes a direct repair button only for capacity failures',async()=>{
   const calls=[]
   const execute=async(sessionId,line,attachments)=>{
     calls.push({sessionId,line,attachments})
     return ok(capacityText)
   }
-  const {mountDock}=loadClient(execute)
-  const instance=mountDock('s1')
+  const {mountRescue}=loadClient(execute)
+  const instance=mountRescue('s1')
   assert.equal(calls.length,0)
   await click(instance.view,'诊断')
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{sessionId:'s1',line:'/rescue',attachments:[]}])
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{sessionId:'s1',line:'/rescue ui',attachments:[]}])
   assert.ok(text(instance.view).includes(capacityText))
-  assert.ok(findButton(instance.view,'生成修复预览'))
-  assert.deepEqual(inputs(instance.view).map(input=>input.props.value),['','','mock/small','1'])
+  assert.ok(findButton(instance.view,'立即修复'))
+  assert.equal(inputs(instance.view).length,0)
 
   const other=loadClient(async()=>ok(capacityText.replace('上下文超限','鉴权或权限')))
-  const nonCapacity=other.mountDock('s2')
+  const nonCapacity=other.mountRescue('s2')
   await click(nonCapacity.view,'诊断')
   assert.match(text(nonCapacity.view),/鉴权或权限/)
-  assert.equal(findButton(nonCapacity.view,'生成修复预览'),undefined)
+  assert.equal(findButton(nonCapacity.view,'立即修复'),undefined)
   assert.equal(inputs(nonCapacity.view).length,0)
+})
+
+test('shows structured diagnosis with collapsible raw text and raw fallback',async()=>{
+  const structured=loadClient(async()=>ok(capacityText))
+  const instance=structured.mountRescue('s1')
+  await click(instance.view,'诊断')
+  assert.match(text(instance.view),/当前约 520617 tokens/)
+  assert.match(text(instance.view),/最近故障\s*上下文超限/)
+  assert.ok(findAll(instance.view,node=>node.type==='details').length>=1)
+
+  const raw='host diagnostic blob without structured fields'
+  const fallback=loadClient(async()=>ok(raw))
+  const fallbackInstance=fallback.mountRescue('s1')
+  await click(fallbackInstance.view,'诊断')
+  assert.ok(text(fallbackInstance.view).includes(raw))
+  assert.equal(findButton(fallbackInstance.view,'立即修复'),undefined)
+})
+
+test('repairs in one click and shows the host result',async()=>{
+  const calls=[]
+  const execute=async(sessionId,line)=>{
+    calls.push(line)
+    if(line==='/rescue ui') return ok(capacityText)
+    if(line==='/rescue ui auto') return ok(repairedText)
+    throw Error('unexpected '+line)
+  }
+  const {mountRescue}=loadClient(execute)
+  const instance=mountRescue('s1')
+  await click(instance.view,'诊断')
+  assert.ok(findButton(instance.view,'立即修复'))
+  assert.equal(inputs(instance.view).length,0)
+  await click(instance.view,'立即修复')
+  assert.deepEqual(calls,['/rescue ui','/rescue ui auto'])
+  assert.match(text(instance.view),/已提交摘要 #1/)
+  assert.equal(findButton(instance.view,'确认修复'),undefined)
+  assert.equal(findButton(instance.view,'立即修复'),undefined)
+  assert.ok(findButton(instance.view,'重新诊断'))
+})
+
+test('shows auto repair failures without retrying',async()=>{
+  const autoCalls=[]
+  const autoFail=loadClient(async(sessionId,line)=>{
+    autoCalls.push(line)
+    if(line==='/rescue ui') return ok(capacityText)
+    if(line==='/rescue ui auto') return fail('无法确定当前模型窗口')
+    throw Error('unexpected '+line)
+  })
+  const autoInstance=autoFail.mountRescue('s1')
+  await click(autoInstance.view,'诊断')
+  await click(autoInstance.view,'立即修复')
+  assert.deepEqual(autoCalls,['/rescue ui','/rescue ui auto'])
+  assert.match(text(autoInstance.view),/无法确定当前模型窗口/)
+  assert.ok(findButton(autoInstance.view,'重新诊断'))
 })
 
 test('shows a fixed error when the command transport or result is malformed',async()=>{
@@ -181,12 +220,12 @@ test('shows a fixed error when the command transport or result is malformed',asy
     undefined,
   ]){
     let calls=0
-    const {mountDock}=loadClient(async()=>{
+    const {mountRescue}=loadClient(async()=>{
       calls++
       if(response===undefined) throw Error('internal detail')
       return response
     })
-    const instance=mountDock('s1')
+    const instance=mountRescue('s1')
     await click(instance.view,'诊断')
     assert.match(text(instance.view),/调用宿主失败，请稍后重试|宿主未返回有效结果/)
     assert.doesNotMatch(text(instance.view),/internal detail/)
@@ -194,195 +233,17 @@ test('shows a fixed error when the command transport or result is malformed',asy
   }
 })
 
-test('requires valid repair parameters before requesting a preview',async()=>{
-  const calls=[]
-  const execute=async(sessionId,line,attachments)=>{
-    calls.push({sessionId,line,attachments:JSON.parse(JSON.stringify(attachments))})
-    if(line==='/rescue') return ok(capacityText)
-    if(line.startsWith('/rescue plan ')) return ok(planText)
-    throw Error('unexpected '+line)
-  }
-  const {mountDock}=loadClient(execute)
-  const instance=mountDock('s1')
-  await click(instance.view,'诊断')
-  assert.equal(findButton(instance.view,'生成修复预览').props.disabled,true)
-  const invalid=findButton(instance.view,'生成修复预览')
-  if(invalid.props.onClick) await invalid.props.onClick()
-  assert.equal(calls.length,1)
-
-  setField(instance,0,'262144')
-  setField(instance,1,'32768')
-  assert.equal(findButton(instance.view,'生成修复预览').props.disabled,false)
-  setField(instance,2,'broken')
-  assert.equal(findButton(instance.view,'生成修复预览').props.disabled,true)
-  const stillInvalid=findButton(instance.view,'生成修复预览')
-  if(stillInvalid.props.onClick) await stillInvalid.props.onClick()
-  assert.equal(calls.length,1)
-  setField(instance,2,'mock/small')
-  await click(instance.view,'生成修复预览')
-  assert.equal(calls.at(-1).line,'/rescue plan 262144 32768 mock/small 1')
-  assert.equal(calls.at(-1).sessionId,'s1')
-})
-
-test('rejects invalid window and retention values before preview',async()=>{
-  const calls=[]
-  const execute=async(sessionId,line)=>{
-    calls.push(line)
-    if(line==='/rescue') return ok(capacityText)
-    if(line.startsWith('/rescue plan ')) return ok(planText)
-    throw Error('unexpected '+line)
-  }
-  const {mountDock}=loadClient(execute)
-  const instance=mountDock('s1')
-  await click(instance.view,'诊断')
-  for(const [index,value] of [
-    [0,''], [0,'0'], [0,'-1'], [0,'1.5'],
-    [1,''], [1,'0'], [1,'-1'], [1,'1.5'],
-    [3,''], [3,'0'], [3,'-1'], [3,'1.5'],
-  ]){
-    setField(instance,0,'262144')
-    setField(instance,1,'32768')
-    setField(instance,2,'mock/small')
-    setField(instance,3,'1')
-    setField(instance,index,value)
-    const button=findButton(instance.view,'生成修复预览')
-    assert.equal(button.props.disabled,true,`index ${index} value ${JSON.stringify(value)}`)
-    const before=calls.length
-    if(button.props.onClick) await button.props.onClick()
-    assert.equal(calls.length,before,`index ${index} value ${JSON.stringify(value)}`)
-  }
-})
-
-test('does not treat other failure labels as capacity failures',async()=>{
-  for(const reason of ['鉴权或权限','限流','超时','原因未确定']){
-    const {mountDock}=loadClient(async()=>ok(capacityText.replace('上下文超限',reason)))
-    const instance=mountDock('s1')
-    await click(instance.view,'诊断')
-    assert.ok(text(instance.view).includes(reason))
-    assert.equal(findButton(instance.view,'生成修复预览'),undefined,reason)
-    assert.equal(inputs(instance.view).length,0,reason)
-  }
-})
-
-test('keeps parameters and shows the host error when preview fails',async()=>{
-  const {mountDock}=loadClient(async(sessionId,line)=>{
-    if(line==='/rescue') return ok(capacityText)
-    if(line.startsWith('/rescue plan ')) return fail('请先排除非容量故障')
-    throw Error('unexpected '+line)
-  })
-  const instance=mountDock('s1')
-  await click(instance.view,'诊断')
-  setField(instance,0,'262144')
-  setField(instance,1,'32768')
-  setField(instance,2,'mock/small')
-  setField(instance,3,'1')
-  await click(instance.view,'生成修复预览')
-  assert.match(text(instance.view),/请先排除非容量故障/)
-  assert.ok(findButton(instance.view,'生成修复预览'))
-  assert.equal(findButton(instance.view,'确认修复'),undefined)
-  assert.deepEqual(inputs(instance.view).map(input=>input.props.value),['262144','32768','mock/small','1'])
-})
-
-test('shows preview, backup information, and confirms only with a code',async()=>{
-  const calls=[]
-  const execute=async(sessionId,line,attachments)=>{
-    calls.push({sessionId,line,attachments:JSON.parse(JSON.stringify(attachments))})
-    if(line==='/rescue') return ok(capacityText)
-    if(line.startsWith('/rescue plan ')) return ok(planText)
-    if(line===confirmLine) return ok('已提交摘要 #1 ｜ 备份 abcdef0123456789')
-    throw Error('unexpected '+line)
-  }
-  const {mountDock}=loadClient(execute)
-  const instance=mountDock('s1')
-  await preparePreview(instance)
-  assert.match(text(instance.view),/将备份到 %USERPROFILE%/)
-  assert.match(text(instance.view),/abcdef0123456789/)
-  assert.ok(findButton(instance.view,'确认修复'))
-  await click(instance.view,'确认修复')
-  assert.equal(calls.at(-1).line,confirmLine)
-  assert.match(text(instance.view),/已提交摘要 #1/)
-  assert.equal(findButton(instance.view,'确认修复'),undefined)
-})
-
-test('does not offer confirmation when preview has no code and clears code on failure',async()=>{
-  const noCode=loadClient(async(sessionId,line)=>{
-    if(line==='/rescue') return ok(capacityText)
-    if(line.startsWith('/rescue plan ')) return ok('会话急救 · 诊断  s1\n将备份到 x\\abcdef0123456789')
-    throw Error('unexpected '+line)
-  })
-  const noCodeInstance=noCode.mountDock('s1')
-  await preparePreview(noCodeInstance)
-  assert.match(text(noCodeInstance.view),/未取得确认码，请重新诊断/)
-  assert.equal(findButton(noCodeInstance.view,'确认修复'),undefined)
-
-  const calls=[]
-  const failure=loadClient(async(sessionId,line)=>{
-    calls.push(line)
-    if(line==='/rescue') return ok(capacityText)
-    if(line.startsWith('/rescue plan ')) return ok(planText)
-    if(line===confirmLine) return fail('未确认成功。请复核备份、会话变化与检查点，禁止盲重试。')
-    throw Error('unexpected '+line)
-  })
-  const failed=failure.mountDock('s1')
-  await preparePreview(failed)
-  await click(failed.view,'确认修复')
-  assert.match(text(failed.view),/未确认成功/)
-  assert.equal(findButton(failed.view,'确认修复'),undefined)
-  assert.ok(findButton(failed.view,'重新诊断'))
-  assert.equal(calls.filter(line=>line===confirmLine).length,1)
-})
-
-test('cancels preview or running repair through the rescue command',async()=>{
-  const cancelText='已取消待执行任务，已有检查点和备份不会被删除'
-  const previewCalls=[]
-  const previewClient=loadClient(async(sessionId,line)=>{
-    previewCalls.push(line)
-    if(line==='/rescue') return ok(capacityText)
-    if(line.startsWith('/rescue plan ')) return ok(planText)
-    if(line==='/rescue cancel') return ok(cancelText)
-    throw Error('unexpected '+line)
-  })
-  const preview=previewClient.mountDock('s1')
-  await preparePreview(preview)
-  await click(preview.view,'取消')
-  assert.equal(previewCalls.at(-1),'/rescue cancel')
-  assert.match(text(preview.view),/已取消待执行任务/)
-  assert.equal(findButton(preview.view,'确认修复'),undefined)
-  assert.ok(findButton(preview.view,'生成修复预览'))
-
-  const runCalls=[]
-  let releaseConfirm
-  const pendingConfirm=new Promise(resolve=>{releaseConfirm=resolve})
-  const runClient=loadClient(async(sessionId,line)=>{
-    runCalls.push(line)
-    if(line==='/rescue') return ok(capacityText)
-    if(line.startsWith('/rescue plan ')) return ok(planText)
-    if(line===confirmLine) return pendingConfirm
-    if(line==='/rescue cancel') return ok(cancelText)
-    throw Error('unexpected '+line)
-  })
-  const running=runClient.mountDock('s1')
-  await preparePreview(running)
-  const confirmation=click(running.view,'确认修复')
-  assert.match(text(running.view),/修复中/)
-  await click(running.view,'请求取消')
-  assert.equal(runCalls.at(-1),'/rescue cancel')
-  assert.match(text(running.view),/已取消待执行任务/)
-  releaseConfirm(ok('已提交摘要 #1'))
-  await confirmation
-  assert.match(text(running.view),/已提交摘要 #1/)
-  assert.equal(findButton(running.view,'确认修复'),undefined)
-})
-
-test('keys the dock card by session id so a switch drops old state',async()=>{
-  const {registration,mountDock}=loadClient(async()=>ok(capacityText))
-  const entry=registration('conversation.input.docksession-rescue')
+test('keeps per-session state across remounts and isolates sessions',async()=>{
+  const {registration,mountRescue}=loadClient(async()=>ok(capacityText))
+  const entry=registration('conversation.session.panel.sectionsession-rescue')
   assert.equal(entry({sessionId:'a'}).props.key,'a')
   assert.equal(entry({sessionId:'b'}).props.key,'b')
-  const first=mountDock('a')
+  const first=mountRescue('a')
   await click(first.view,'诊断')
-  assert.ok(findButton(first.view,'生成修复预览'))
-  const second=mountDock('b')
+  assert.ok(findButton(first.view,'立即修复'))
+  const second=mountRescue('b')
   assert.match(text(second.view),/诊断当前会话/)
-  assert.equal(findButton(second.view,'生成修复预览'),undefined)
+  assert.equal(findButton(second.view,'立即修复'),undefined)
+  const again=mountRescue('a')
+  assert.ok(findButton(again.view,'立即修复'))
 })
