@@ -28,3 +28,20 @@
 - 最终评审发现客户端缺少 `remote.commands` 嵌套服务注入，会在真实 Cordis 客户端拦截 `ctx.remote.commands.execute`；已补入 `inject` 并增加回归测试。
 - 宿主测试覆盖原有备份、确认、压缩、重开和离线还原，未回退。
 - 未验证：真实 DSH 桌面端加载新客户端、卡片视觉效果与点击交互、真实网关/模型行为。当前已安装的 desktop profile 副本未更新，未重新打包发布。
+
+## 2026-12-18 · 右侧会话面板卡片
+
+- 卡片从 `conversation.input.dock` 迁移到 `conversation.session.panel.section`（`id: session-rescue`，order 20，label 会话急救）；客户端指令卡默认折叠。状态改为插件内按 `sessionId` 保存，面板关闭/重开后保留待确认状态。
+- `node --check lib/client.js` 通过；完整 `npm test` 25 项通过，0 失败，0 跳过。
+- 隔离 DSH Web UI E2E 8/8 通过：侧栏分区可见、容量诊断、参数校验、只读拒绝、预览与备份、面板关闭/重开状态保留、取消、确认修复与 sealed 备份；额外检查侧栏内容无横向溢出。详见[侧栏卡片测试报告](./2026-12-18-rescue-side-panel-test-report.md)。
+- 本地 desktop profile 已用新构建更新：插件管理器 remove/install 成功；`cordis_inspect` 确认 `conversation.session.panel.section` 出现 active 的 `session-rescue`（order 20），`conversation.input.dock` 不再包含它。
+- 未验证：真实桌面窗口鼠标点击（执行环境无法注入桌面输入）；真实网关/模型语义与计费未测。远端仓库未推送本次改动。
+
+## 2026-12-18 · 侧栏一键自动修复
+
+- 聊天流不再渲染 `/rescue` 指令报告卡片；侧栏移除四项参数、预览和二次确认，改为容量故障时只显示“立即修复”按钮。
+- 自动修复由宿主 `/rescue ui auto` 单命令完成：从宿主解析的当前/摘要路由与模型窗口推导参数，在命令内保存备份后原地压缩，命令完成后校验并封存备份。
+- `node --check lib/client.js lib/index.js lib/backup.js` 通过；`npm test` 18 项通过，0 失败，0 跳过。
+- 隔离 DSH Web UI E2E 5/5 通过：侧栏卡片可见、诊断后只有“立即修复”且聊天无报告卡/侧栏无输入框、面板关闭重开保留状态、只读拒绝且不建备份、一键修复完成并封存备份。
+- 自动修复产生的 sealed 备份已用 `restore.ps1` 还原成功；还原后重新打开会话未单独验证。
+- 本地 desktop profile 已更新到新构建并确认 `conversation.session.panel.section` 的 `session-rescue` active。真实桌面鼠标点击与真实网关仍未验证。
